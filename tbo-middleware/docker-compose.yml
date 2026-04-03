@@ -1,0 +1,32 @@
+services:
+  redis:
+    image: redis:alpine
+    container_name: tbo-redis
+    restart: always
+    ports:
+      - "6379:6379"
+
+  tbo-middleware:
+    build: .
+    container_name: tbo-middleware
+    restart: always
+    depends_on:
+      - redis
+    ports:
+      - "4000:4000"
+    env_file:
+      - .env
+    environment:
+      - REDIS_URL=redis://redis:6379
+    volumes:
+      - /var/log/tbo-middleware:/var/log/tbo-middleware
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

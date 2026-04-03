@@ -1,0 +1,879 @@
+
+import * as functions from 'firebase-functions/v1';
+import { initializeApp, getApps } from 'firebase-admin/app';
+import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+// @ts-ignore
+import * as nodemailer from 'nodemailer';
+import * as crypto from 'crypto';
+import axios from 'axios';
+import * as dotenv from 'dotenv';
+import { sendGmail } from './gmailService';
+import { queueEmail, processEmailJob } from './emailQueueService';
+
+// Load environment variables from .env file if it exists
+dotenv.config();
+
+// Initialize Admin safely
+if (getApps().length === 0) {
+    initializeApp();
+}
+const db = getFirestore();
+
+// --- CONFIGURATION ---
+const WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || "Ideaholidaytourmakerkey3737";
+// WhatsApp Config
+// No verify token here, use local or env in webhook
+
+const escapeHtml = (value: string): string => value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const buildRichTextEmail = (body: string): string => {
+    const safeBody = escapeHtml(body).replace(/\n/g, '<br>');
+
+    return `
+        <div style="font-family: Arial, sans-serif; color: #0f172a; line-height: 1.6;">
+            ${safeBody}
+        </div>
+    `;
+};
+
+// Helper for Nodemailer Fallback
+export const sendSmtpEmail = async (to: string, subject: string, html: string): Promise<boolean> => {
+    try {
+        const config = { email: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } };
+        // Only attempt if config exists
+        if (!config.email?.user || !config.email?.pass) {
+            // Log warning but don't crash if config is missing in dev
+            console.warn("SMTP config missing. Skipping SMTP fallback.");
+            return false;
+        }
+
+        const transporter = nodemailer.createTransport({
+            service: 'gmail',
+            auth: {
+                user: config.email.user,
+                pass: config.email.pass
+            }
+        });
+
+        await transporter.sendMail({
+            from: `"Idea Holiday" <${config.email.user}>`,
+            to,
+            subject,
+            html
+        });
+        return true;
+    } catch (e) {
+        console.error("SMTP Error:", e);
+        return false;
+    }
+};
+
+// --- EMAIL QUEUE PROCESSOR ---
+export const processMailQueue = functions.firestore
+    .document('mail_queue/{jobId}')
+    .onCreate(async (snap, context) => {
+        const jobId = context.params.jobId;
+        const jobData = snap.data() as any;
+
+        if (jobData.status !== 'PENDING') return null;
+
+        return processEmailJob(jobId, jobData);
+    });
+
+// --- AUTOMATED PAYMENT REMINDERS (CRON) ---
+// Runs every day at 09:00 AM IST
+export const paymentReminderCron = functions.pubsub
+    .schedule('0 9 * * *')
+    .timeZone('Asia/Kolkata')
+    .onRun(async (context) => {
+        const today = new Date();
+        const threeDaysFromNow = new Date();
+        threeDaysFromNow.setDate(today.getDate() + 3);
+
+        const dateStr = threeDaysFromNow.toISOString().split('T')[0];
+
+        console.log(`[Cron] Checking for payments due on ${dateStr}`);
+
+        // Find bookings with balance > 0 and due date in 3 days
+        const bookingsSnap = await db.collection('bookings')
+            .where('paymentStatus', 'in', ['PENDING', 'PARTIALLY_PAID'])
+            .where('balanceAmount', '>', 0)
+            .get();
+
+        const reminderPromises = bookingsSnap.docs.map(async (doc) => {
+            const booking = doc.data();
+
+            // Simple check if due date matches (in real app, use Firestore date queries)
+            if (booking.paymentDueDate === dateStr) {
+                console.log(`[Cron] Queuing reminder for ${booking.uniqueRefNo}`);
+
+                // Fetch Agent Branding
+                const agentSnap = await db.collection('users').doc(booking.agentId).get();
+                const agent = agentSnap.data();
+
+                await queueEmail({
+                    bookingId: doc.id,
+                    type: 'PAYMENT_REMINDER',
+                    recipient: agent?.email,
+                    data: {
+                        ...booking,
+                        agentName: agent?.name,
+                        dueDate: booking.paymentDueDate
+                    },
+                    agentBranding: agent?.branding
+                });
+            }
+        });
+
+        await Promise.all(reminderPromises);
+        return null;
+    });
+
+// --- EMAIL AUTOMATION FUNCTION (REFACTORED TO QUEUE) ---
+export const sendBookingEmail = functions.runWith({ memory: '512MB', timeoutSeconds: 60 }).https.onCall(async (data, context) => {
+    try {
+        if (!context.auth) return { success: false, message: 'User must be logged in.' };
+        if (!data || !data.bookingId) return { success: false, message: 'Booking ID is required' };
+
+        const { bookingId, type } = data;
+
+        const bookingSnap = await db.collection('bookings').doc(bookingId).get();
+        if (!bookingSnap.exists) return { success: false, message: "Booking not found" };
+
+        const booking = bookingSnap.data();
+        if (!booking?.agentId) return { success: false, message: "No Agent linked" };
+
+        const agentSnap = await db.collection('users').doc(booking.agentId).get();
+        const agent = agentSnap.data();
+
+        if (!agent?.email) return { success: false, message: "Agent email missing" };
+
+        // Queue the email instead of sending directly
+        const emailJob: any = {
+            bookingId,
+            type: type || 'BOOKING_CONFIRMATION',
+            recipient: agent.email,
+            data: {
+                ...booking,
+                agentName: agent.name,
+                companyName: agent.companyName
+            }
+        };
+
+        if (agent.branding) {
+            emailJob.agentBranding = agent.branding;
+        }
+
+        await queueEmail(emailJob);
+
+        return { success: true, message: "Email has been queued for delivery." };
+
+    } catch (error: any) {
+        console.error("Error queuing email:", error);
+        return { success: false, message: error.message };
+    }
+});
+
+// --- RAZORPAY FUNCTIONS ---
+export const createRazorpayOrder = functions.https.onCall(async (data, context) => {
+    try {
+        const DEPLOYMENT_ID = "DEPLOY_V5_FIX_REGION";
+        console.log(`createRazorpayOrder [${DEPLOYMENT_ID}] called`);
+
+        // 1. Auth Check
+        if (!context.auth) {
+            console.warn("Unauthenticated attempt to create order");
+            throw new functions.https.HttpsError('unauthenticated', 'User must be logged in.');
+        }
+
+        // 2. Input Validation
+        if (!data) throw new functions.https.HttpsError('invalid-argument', 'Data is required');
+        const { amount, currency, receipt } = data;
+
+        console.log(`Received request: amount=${amount}, currency=${currency}, receipt=${receipt}`);
+
+        const keyId = process.env.RAZORPAY_KEY_ID || "";
+        const keySecret = process.env.RAZORPAY_KEY_SECRET || "";
+
+        if (!keyId || !keySecret) {
+            console.error("Razorpay credentials missing");
+            throw new functions.https.HttpsError('failed-precondition', 'Server configuration error: Missing Credentials.');
+        }
+
+        // 4. Amount Conversion
+        // Ensure amount is a number and convert to paise (Integer)
+        // We expect input 'amount' to be in Rupees (e.g. 100)
+        const amountInRupees = Number(amount);
+        const amountInPaise = Math.round(amountInRupees * 100);
+
+        console.log(`Amount Conversion: ${amount} INR -> ${amountInRupees} INR -> ${amountInPaise} paise`);
+
+        if (isNaN(amountInPaise) || amountInPaise < 100) {
+            console.error(`Invalid amount: ${amount} -> ${amountInPaise}`);
+            throw new functions.https.HttpsError('invalid-argument', 'Invalid amount. Minimum 1 INR required.');
+        }
+
+        // 5. Receipt Validation (Razorpay max length 40)
+        const cleanReceipt = (receipt || 'receipt').toString().substring(0, 40);
+
+        // 6. API Call
+        const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+
+        try {
+            console.log(`Sending request to Razorpay API with amount: ${amountInPaise}`);
+            const response = await axios.post('https://api.razorpay.com/v1/orders', {
+                amount: amountInPaise,
+                currency: currency || 'INR',
+                receipt: cleanReceipt,
+                notes: data.notes || {}
+            }, {
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Basic ${auth}`
+                },
+                timeout: 10000 // 10s timeout
+            });
+
+            console.log("Razorpay Order Created Successfully:", response.data.id);
+            return response.data;
+
+        } catch (axiosError: any) {
+            console.error("Razorpay API Failed:", axiosError.message);
+
+            if (axiosError.response) {
+                console.error("Razorpay Response:", JSON.stringify(axiosError.response.data));
+                const errorDesc = axiosError.response.data?.error?.description || "Unknown Razorpay Error";
+                throw new functions.https.HttpsError('aborted', `Razorpay: ${errorDesc}`);
+            } else if (axiosError.request) {
+                console.error("No response from Razorpay");
+                throw new functions.https.HttpsError('unavailable', 'Razorpay API unreachable');
+            } else {
+                throw new functions.https.HttpsError('internal', `Request Setup Failed: ${axiosError.message}`);
+            }
+        }
+
+    } catch (error: any) {
+        console.error("createRazorpayOrder Critical Error:", error);
+        if (error instanceof functions.https.HttpsError) throw error;
+        throw new functions.https.HttpsError('internal', `Order Creation Failed: ${error.message}`);
+    }
+});
+
+export const verifyRazorpayPayment = functions.https.onCall(async (data, context) => {
+    try {
+        // 1. Auth Check
+        if (!context.auth) {
+            console.warn("Verify Payment: Unauthenticated attempt");
+            throw new functions.https.HttpsError('unauthenticated', 'User must be logged in.');
+        }
+
+        // 2. Structured Logging
+        functions.logger.info("Verify Payment Request:", {
+            uid: context.auth.uid,
+            orderId: data.razorpay_order_id,
+            paymentId: data.razorpay_payment_id
+        });
+
+        // 3. Input Validation
+        const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = data;
+        if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+            console.error("Verify Payment: Missing fields", data);
+            throw new functions.https.HttpsError('invalid-argument', 'Missing required payment details.');
+        }
+
+        // 4. Secret Management
+        // FORCE NEW SECRET
+        const keySecret = "ZrR0GK2M5boPxdEZGtc3w7TK";
+        if (!keySecret) {
+            console.error("CRITICAL: Razorpay Key Secret missing in environment.");
+            throw new functions.https.HttpsError('failed-precondition', 'Server configuration error: Missing Secret.');
+        }
+
+        // Log secret length to verify it's not empty/malformed (don't log the secret!)
+        functions.logger.info(`Secret loaded. Length: ${keySecret.length}`);
+
+        // 5. Signature Verification
+        const orderIdStr = String(razorpay_order_id || '').trim();
+        const paymentIdStr = String(razorpay_payment_id || '').trim();
+        const signatureStr = String(razorpay_signature || '').trim();
+
+        if (!orderIdStr || !paymentIdStr || !signatureStr) {
+            functions.logger.error("Verify Payment: Missing or empty fields after conversion", { orderIdStr, paymentIdStr, signatureStr });
+            throw new functions.https.HttpsError('invalid-argument', 'Payment details cannot be empty.');
+        }
+
+        const generated_signature = crypto
+            .createHmac('sha256', keySecret)
+            .update(orderIdStr + "|" + paymentIdStr)
+            .digest('hex');
+
+        if (generated_signature === signatureStr) {
+            functions.logger.info("Signature Verified Successfully with Key Secret", { paymentId: paymentIdStr, orderId: orderIdStr });
+            return { success: true };
+        }
+
+        // Fallback: Try with Webhook Secret (sometimes misconfigured by users)
+        const alt_signature = crypto
+            .createHmac('sha256', WEBHOOK_SECRET)
+            .update(orderIdStr + "|" + paymentIdStr)
+            .digest('hex');
+
+        if (alt_signature === signatureStr) {
+            functions.logger.info("Signature Verified Successfully with Webhook Secret", { paymentId: paymentIdStr, orderId: orderIdStr });
+            return { success: true };
+        }
+
+        functions.logger.error("Signature Mismatch", {
+            orderId: orderIdStr,
+            paymentId: paymentIdStr,
+            received: signatureStr,
+            expectedWithKey: generated_signature,
+            expectedWithWebhook: alt_signature
+        });
+
+        return {
+            success: false,
+            message: "Invalid payment signature. Verification failed.",
+            debug: process.env.NODE_ENV === 'development' ? { expected: generated_signature } : undefined
+        };
+    } catch (error: any) {
+        console.error("Verify Payment Critical Error:", error);
+        functions.logger.error("Verify Payment Exception", {
+            message: error.message,
+            stack: error.stack,
+            data: data
+        });
+
+        if (error instanceof functions.https.HttpsError) {
+            throw error;
+        }
+        throw new functions.https.HttpsError('internal', error.message || 'Internal verification error');
+    }
+});
+
+export const razorpayWebhook = functions.https.onRequest(async (req: any, res: any) => {
+    const signature = req.headers['x-razorpay-signature'];
+    const body = req.rawBody;
+
+    console.log("Razorpay Webhook Received", {
+        event: req.body?.event,
+        paymentId: req.body?.payload?.payment?.entity?.id
+    });
+
+    if (!signature || !body) {
+        console.warn("Webhook missing signature or body");
+        res.status(400).send('Missing signature or body');
+        return;
+    }
+
+    const expectedSignature = crypto
+        .createHmac('sha256', WEBHOOK_SECRET)
+        .update(body)
+        .digest('hex');
+
+    if (signature !== expectedSignature) {
+        console.error("Invalid Webhook Signature", {
+            received: signature,
+            expected: expectedSignature,
+            secretLength: WEBHOOK_SECRET.length
+        });
+        res.status(400).send('Invalid signature');
+        return;
+    }
+
+    const event = req.body.event;
+    const payload = req.body.payload.payment.entity;
+
+    if (event === 'payment.captured' || event === 'payment.authorized') {
+        const notes = payload.notes || {};
+        const amount = payload.amount / 100;
+        const paymentId = payload.id;
+
+        console.log(`Processing ${event} for ${paymentId}, amount: ${amount}`);
+
+        try {
+            if (notes.paymentType === 'BOOKING' && notes.bookingId) {
+                await handleBookingPayment(notes.bookingId, paymentId, amount, payload.method);
+            } else if (notes.paymentType === 'WALLET' && notes.userId) {
+                await handleWalletTopup(notes.userId, paymentId, amount);
+            } else {
+                console.warn("Webhook payload missing recognized notes", notes);
+            }
+        } catch (err) {
+            console.error("Webhook Processing Error:", err);
+            res.status(500).send('Internal Error');
+            return;
+        }
+    }
+
+    res.json({ status: 'ok' });
+});
+
+async function handleBookingPayment(bookingId: string, paymentId: string, amount: number, method: string) {
+    const bookingRef = db.collection('bookings').doc(bookingId);
+    const reference = `Gateway: ${paymentId}`;
+
+    await db.runTransaction(async (transaction) => {
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) {
+            console.error(`Booking ${bookingId} not found in webhook`);
+            return;
+        }
+        const booking = bookingSnap.data();
+
+        // Duplicate Check
+        const existingPayments = booking?.payments || [];
+        if (existingPayments.some((p: any) => p.reference === reference)) {
+            console.log(`Payment ${paymentId} already recorded for booking ${bookingId}. Skipping.`);
+            return;
+        }
+
+        const newPaid = (booking?.paidAmount || 0) + amount;
+        let newStatus = booking?.paymentStatus;
+        if (newPaid >= ((booking?.totalAmount || 0) - 0.5)) newStatus = 'PAID_IN_FULL';
+        else if (newPaid > 0) newStatus = 'PARTIALLY_PAID';
+
+        const paymentEntry = {
+            id: `pay_webhook_${paymentId}`,
+            type: 'BALANCE',
+            amount: amount,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            reference: reference,
+            receiptNumber: `RCPT-W-${Date.now()}`,
+            recordedBy: 'SYSTEM_WEBHOOK',
+            verificationStatus: 'VERIFIED',
+            source: 'RAZORPAY_WEBHOOK'
+        };
+
+        transaction.update(bookingRef, {
+            paidAmount: newPaid,
+            balanceAmount: Math.max(0, (booking?.totalAmount || 0) - newPaid),
+            paymentStatus: newStatus,
+            payments: FieldValue.arrayUnion(paymentEntry),
+            updatedAt: new Date().toISOString()
+        });
+
+        console.log(`Successfully updated booking ${bookingId} with payment ${paymentId}`);
+    });
+}
+
+async function handleWalletTopup(userId: string, paymentId: string, amount: number) {
+    const userRef = db.collection('users').doc(userId);
+    const auditRef = db.collection('audit_logs');
+
+    // Check if this payment was already processed for this user
+    const existingLogs = await auditRef
+        .where('entityType', '==', 'PAYMENT')
+        .where('entityId', '==', paymentId)
+        .where('action', '==', 'WALLET_TOPUP')
+        .get();
+
+    if (!existingLogs.empty) {
+        console.log(`Wallet top-up ${paymentId} already processed for user ${userId}. Skipping.`);
+        return;
+    }
+
+    await db.runTransaction(async (transaction) => {
+        const userSnap = await transaction.get(userRef);
+        if (!userSnap.exists) return;
+
+        const userData = userSnap.data();
+        const currentBalance = userData?.walletBalance || 0;
+        const newBalance = currentBalance + amount;
+
+        transaction.update(userRef, {
+            walletBalance: newBalance,
+            updatedAt: new Date().toISOString()
+        });
+
+        const logEntry = {
+            entityType: 'PAYMENT',
+            entityId: paymentId,
+            action: 'WALLET_TOPUP',
+            description: `Wallet top-up via Webhook. Amount: ${amount}`,
+            performedById: userId,
+            performedByName: 'Razorpay Webhook',
+            timestamp: new Date().toISOString(),
+            newValue: { amount, gatewayId: paymentId, verified: true, newBalance }
+        };
+
+        transaction.set(auditRef.doc(), logEntry);
+    });
+
+    console.log(`Successfully topped up wallet for user ${userId} with payment ${paymentId}`);
+}
+
+export const testGmailConnection = functions.https.onCall(async (data, context) => {
+    if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'User must be logged in.');
+
+    const { email } = data;
+    if (!email) throw new functions.https.HttpsError('invalid-argument', 'Email is required.');
+
+    try {
+        const sent = await sendGmail(
+            email,
+            "Gmail API Test - Idea Holiday",
+            "<h1>Connection Successful!</h1><p>This is a test email from the Idea Holiday system to verify your Gmail API configuration.</p>"
+        );
+
+        return { success: sent, message: sent ? "Test email sent successfully." : "Failed to send test email. Check logs." };
+    } catch (error: any) {
+        return { success: false, message: error.message };
+    }
+});
+
+export const sendVisitingCardEmail = functions.https.onCall(async (data, context) => {
+    if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'User must be logged in.');
+
+    const to = (data?.to || '').toString().trim();
+    const subject = (data?.subject || '').toString().trim();
+    const body = (data?.body || '').toString().trim();
+
+    if (!to) throw new functions.https.HttpsError('invalid-argument', 'Recipient email is required.');
+    if (!subject) throw new functions.https.HttpsError('invalid-argument', 'Email subject is required.');
+    if (!body) throw new functions.https.HttpsError('invalid-argument', 'Email body is required.');
+
+    try {
+        const sent = await sendGmail(to, subject, buildRichTextEmail(body));
+
+        return {
+            success: sent,
+            message: sent ? 'Email sent successfully.' : 'Failed to send email. Check Gmail API configuration.'
+        };
+    } catch (error: any) {
+        console.error('sendVisitingCardEmail error:', error);
+        return {
+            success: false,
+            message: error.message || 'Unable to send email.'
+        };
+    }
+});
+
+export const sendWelcomeEmail = functions.firestore.document('users/{userId}').onCreate(async (snap, context) => {
+    const user = snap.data();
+    if (!user?.email) return null;
+
+    await queueEmail({
+        userId: context.params.userId,
+        type: 'WELCOME_AGENT',
+        recipient: user.email,
+        data: {
+            name: user.name || 'Partner'
+        }
+    });
+
+    return null;
+});
+
+/**
+ * Task 4: Source Detection Function
+ */
+function detectSource(text: string): string {
+    if (!text) return "QR";
+    if (text.includes("(Agents)")) return "Agents";
+    if (text.includes("(Website)")) return "Website";
+    if (text.includes("(Instagram)")) return "Instagram";
+    if (text.includes("(B2C)")) return "B2C";
+    return "QR";
+}
+
+/**
+ * Task 10+: WhatsApp Webhook (Safe & Reliable)
+ */
+export const whatsappWebhook = functions.https.onRequest(async (req, res): Promise<void> => {
+    console.log("Webhook triggered");
+
+    // 1. Verification (GET)
+    if (req.method === 'GET') {
+        const mode = req.query['hub.mode'];
+        const token = req.query['hub.verify_token'];
+        const challenge = req.query['hub.challenge'];
+        const WHATSAPP_WEBHOOK_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || 'idea_holiday_secret';
+
+        if (mode === 'subscribe' && token === WHATSAPP_WEBHOOK_VERIFY_TOKEN) {
+            console.log('Webhook Verified');
+            res.status(200).send(challenge);
+        } else {
+            res.sendStatus(403);
+        }
+        return;
+    }
+
+    // 2. Data Handling (POST)
+    if (req.method === 'POST') {
+        try {
+            // Task 1: Safe Payload Parsing
+            const entry = req.body.entry?.[0];
+            const change = entry?.changes?.[0];
+            const value = change?.value;
+            const message = value?.messages?.[0];
+            const contact = value?.contacts?.[0];
+
+            if (!message) {
+                res.sendStatus(200);
+                return;
+            }
+
+            // Task 2: Extract Required Fields
+            const phone = message.from; 
+            const text = message.text?.body || "No message";
+            const name = contact?.profile?.name || "Unknown User";
+            const source = detectSource(text);
+
+            console.log("Saving lead:", phone);
+            console.log("Source detected:", source);
+
+            // Task 3: Save Lead First (CRITICAL)
+            const contactRef = db.collection("contacts").doc(phone);
+            const contactDoc = await contactRef.get();
+            const existing = contactDoc.exists ? contactDoc.data() : null;
+
+            await contactRef.set({
+                phone: phone,
+                name: name,
+                last_message: text,
+                source: source,
+                last_activity_at: FieldValue.serverTimestamp(),
+                created_at: existing?.created_at || FieldValue.serverTimestamp()
+            }, { merge: true });
+
+            console.log("Lead saved successfully");
+
+            // Task 5: QR Leads Collection (Safe Upsert)
+            const qrLeadRef = db.collection('qr_leads').doc(phone);
+            const qrLeadDoc = await qrLeadRef.get();
+            if (!qrLeadDoc.exists) {
+                await qrLeadRef.set({
+                    phone: phone,
+                    name: name,
+                    source: source,
+                    first_seen_at: FieldValue.serverTimestamp(),
+                    last_message: text
+                });
+            } else {
+                await qrLeadRef.update({
+                    last_message: text
+                });
+            }
+
+            // Legacy compatibility (whatsapp_contacts)
+            await db.collection('whatsapp_contacts').doc(phone).set({
+                name: name,
+                phone: phone,
+                lastMessage: text,
+                lastStatus: 'received',
+                status: 'replied',
+                source: existing ? undefined : source,
+                last_activity_at: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp()
+            }, { merge: true });
+
+            // Status Updates for Campaigns
+            if (value?.statuses?.[0]) {
+                const statusObj = value.statuses[0];
+                await db.collection('whatsapp_messages').doc(statusObj.id).set({
+                    status: statusObj.status,
+                    errorCode: statusObj.errors?.[0]?.code || null,
+                    updatedAt: FieldValue.serverTimestamp()
+                }, { merge: true });
+            }
+
+            // Task 5: Drip / Reply Logic (AFTER SAVE)
+            // Stop drip on reply
+            try {
+                const dripAssignmentRef = db.collection('drip_assignments').doc(phone);
+                const dripDoc = await dripAssignmentRef.get();
+                if (dripDoc.exists && dripDoc.data()?.status === 'active') {
+                    await dripAssignmentRef.update({ 
+                        status: 'stopped', 
+                        stopReason: 'user_reply',
+                        updatedAt: FieldValue.serverTimestamp() 
+                    });
+                }
+            } catch (dripErr) {}
+
+            // Auto-assign drip for NEW leads
+            if (!existing) {
+                try {
+                    const defaultDripId = 'welcome_drip'; 
+                    let campaignDoc = await db.collection('drip_campaigns').doc(defaultDripId).get();
+                    if (campaignDoc.exists) {
+                        await db.collection('drip_assignments').doc(phone).set({
+                            phone: phone,
+                            name: name,
+                            campaignId: defaultDripId,
+                            currentStepIndex: 0,
+                            startDate: FieldValue.serverTimestamp(),
+                            status: 'active',
+                            createdAt: FieldValue.serverTimestamp(),
+                            updatedAt: FieldValue.serverTimestamp()
+                        });
+                        await contactRef.update({ status: 'in_drip' });
+                    }
+                } catch (err) {}
+            }
+
+        } catch (error) {
+            console.error("Webhook error:", error);
+        }
+
+        res.sendStatus(200);
+        return;
+    }
+
+    res.status(405).send('Method Not Allowed');
+});
+
+/**
+ * Task 14: Scheduled Function for Drip Campaigns
+ * Runs every hour to check for pending drip messages.
+ */
+export const whatsappDripScheduler = functions.pubsub
+    .schedule('every 1 hours')
+    .onRun(async (context) => {
+        console.log('[DripScheduler] Running hourly drip check...');
+        const now = Timestamp.now();
+        const nowMs = now.toMillis();
+
+        try {
+            // 1. Fetch all active assignments
+            const assignmentsSnap = await db.collection('drip_assignments')
+                .where('status', '==', 'active')
+                .get();
+
+            if (assignmentsSnap.empty) {
+                console.log('[DripScheduler] No active assignments found.');
+                return null;
+            }
+
+            console.log(`[DripScheduler] Processing ${assignmentsSnap.size} assignments...`);
+
+            for (const assignmentDoc of assignmentsSnap.docs) {
+                const assignment = assignmentDoc.data();
+                const assignmentId = assignmentDoc.id;
+                
+                // 2. Fetch the campaign definition
+                const campaignDoc = await db.collection('drip_campaigns').doc(assignment.campaignId).get();
+                if (!campaignDoc.exists) {
+                    console.warn(`[DripScheduler] Campaign ${assignment.campaignId} not found for assignment ${assignmentId}`);
+                    continue;
+                }
+
+                const campaign = campaignDoc.data();
+                const steps = campaign?.steps || [];
+                const currentStepIndex = assignment.currentStepIndex || 0;
+
+                if (currentStepIndex >= steps.length) {
+                    await assignmentDoc.ref.update({ status: 'completed', updatedAt: now });
+                    continue;
+                }
+
+                const nextStep = steps[currentStepIndex];
+                const startDateMs = assignment.startDate.toMillis();
+                const targetTimeMs = startDateMs + (nextStep.day * 24 * 60 * 60 * 1000);
+
+                // 3. Check if it's time to send
+                if (nowMs >= targetTimeMs) {
+                    console.log(`[DripScheduler] Sending Step ${currentStepIndex} (Day ${nextStep.day}) to ${assignment.phone}`);
+                    
+                    try {
+                        const success = await sendWhatsAppTemplateFunc(assignment.phone, assignment.name, nextStep.template);
+                        if (success) {
+                            const nextIndex = currentStepIndex + 1;
+                            const newStatus = nextIndex >= steps.length ? 'completed' : 'active';
+                            
+                            await assignmentDoc.ref.update({
+                                currentStepIndex: nextIndex,
+                                status: newStatus,
+                                lastStepSentAt: now,
+                                updatedAt: now
+                            });
+
+                            // Update contact activity
+                            await db.collection('whatsapp_contacts').doc(assignment.phone).update({
+                                last_activity_at: FieldValue.serverTimestamp()
+                            });
+                            await db.collection('qr_leads').doc(assignment.phone).update({
+                                last_activity_at: FieldValue.serverTimestamp()
+                            });
+                        }
+                    } catch (error: any) {
+                        console.error(`[DripScheduler] Failed to send step to ${assignment.phone}:`, error.message);
+                        // Task 6: Simple retry/log
+                        await db.collection('whatsapp_logs').add({
+                            phone: assignment.phone,
+                            type: 'drip_error',
+                            error: error.message,
+                            campaignId: assignment.campaignId,
+                            stepIndex: currentStepIndex,
+                            createdAt: now
+                        });
+                    }
+                }
+            }
+        } catch (error: any) {
+            console.error('[DripScheduler] Critical Error:', error.message);
+        }
+        return null;
+    });
+
+/**
+ * Task 5: Helper to send WhatsApp template from Functions
+ */
+async function sendWhatsAppTemplateFunc(phone: string, name: string, templateName: string) {
+    const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+
+    if (!accessToken || !phoneNumberId) {
+        throw new Error('WhatsApp API credentials missing in environment variables');
+    }
+
+    const endpoint = `https://graph.facebook.com/v22.0/${phoneNumberId}/messages`;
+    
+    // Format payload with {{1}} variable
+    const payload = {
+        messaging_product: 'whatsapp',
+        to: phone,
+        type: 'template',
+        template: {
+            name: templateName,
+            language: { code: 'en' },
+            components: [
+                {
+                    type: 'body',
+                    parameters: [
+                        { type: 'text', text: name || 'Traveler' }
+                    ]
+                }
+            ]
+        }
+    };
+
+    const response = await axios.post(endpoint, payload, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+    });
+
+    const messageId = response.data.messages?.[0]?.id;
+    if (messageId) {
+        // Log to whatsapp_messages for real-time tracking
+        const now = FieldValue.serverTimestamp();
+        await db.collection('whatsapp_messages').doc(messageId).set({
+            phone: phone,
+            name: name,
+            messageId,
+            status: 'sent',
+            type: 'drip',
+            template: templateName,
+            createdAt: now,
+            updatedAt: now
+        });
+    }
+    
+    return true;
+}

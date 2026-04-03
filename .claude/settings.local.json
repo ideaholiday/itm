@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /components/agent/**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /utils/**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /components/**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /pages/**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /services/**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /database/**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /functions/**)",
+      "Bash(ls *.md)",
+      "Bash(grep -l \"sightseeing\\\\|transfers\" services/*.ts)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /hooks/**)",
+      "Read(//Users/jitendramaury/idea-tour-maker-tbo /context/**)",
+      "Bash(wc -l pages/admin/*.tsx)",
+      "Bash(wc -l pages/agent/*.tsx)",
+      "Bash(wc -l components/**/*.tsx)"
+    ],
+    "deny": [],
+    "ask": [],
+    "additionalDirectories": [
+      "/Users/jitendramaury/idea-tour-maker-tbo /pages/agent",
+      "/Users/jitendramaury/idea-tour-maker-tbo /utils",
+      "/Users/jitendramaury/idea-tour-maker-tbo /pages/admin",
+      "/Users/jitendramaury/idea-tour-maker-tbo ",
+      "/Users/jitendramaury/.claude/projects/-Users-jitendramaury-idea-tour-maker-tbo-"
+    ]
+  }
+}

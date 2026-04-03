@@ -1,0 +1,7 @@
+{
+  "name": "Idea Tour Maker 1.0",
+  "description": "A comprehensive B2B Travel SaaS platform for Idea Holiday Pvt Ltd, featuring a 4-tier role system (Admin, Staff, Agent, Operator) with strict privacy controls and AI-powered itinerary generation.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}

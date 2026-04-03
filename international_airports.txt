@@ -1,0 +1,100 @@
+	AEX	Alexandria	AEX	US	United States		
+	AVV	Avalon	AVV	AU	Australia		
+	BQC	Quebec	BQC	CA	Canada		
+	DTZ	Dortmund	DTZ	DE	Germany		
+	EJH	Wedjh	EJH	SA	Saudi Arabia		
+	FIR	Campo	FIR	IT	Italy		
+	HRI	Mattala	HRI	LK	Sri Lanka		
+	HZD	Hangzhou	HZD	CN	China		
+	IBT	Bologna	IBT	IT	Italy		
+	LHW	Lanzhou	LHW	CN	China		
+	LJG	Lijiang	LJG	CN	China		
+	LJR	Ljubljana	LJR	SI	Slovenia		
+	OGL	Ogle	OGL	GY	Guyana		
+	QDU	Dusseldorf	QDU	DE	Germany		
+	QEW	Leicester	QEW	GB	United Kingdom		
+	QFB	Freiburg	QFB	DE	Germany		
+	QKL	Cologne	QKL	DE	Germany		
+	QLJ	Lucerne	QLJ	CH	Switzerland		
+	QOW	Owerri	QOW	NG	Nigeria		
+	QPA	Padova	QPA	IT	Italy		
+	QQM	Manchester	QQM	GB	United Kingdom		
+	QQU	London	QQU	GB	United Kingdom		
+	QQX	Bath	QQX	GB	United Kingdom		
+	QQY	York	QQY	GB	United Kingdom		
+	QRZ	Resende	QRZ	BR	Brazil		
+	QUL	Ulm	QUL	DE	Germany		
+	QYX	Uppsala	QYX	SE	Sweden		
+	SHW	Sharurah	SHW	SA	Saudi Arabia		
+	TGD	Podgorica	TGD	YU	Yugoslavia		
+	TUI	Turaif	TUI	SA	Saudi Arabia		
+	TXB	Trieste	TXB	US	United States		
+	UKB	Kobe	UKB	JP	Japan		
+	UYU	Uyuni	UYU	BO	Bolivia		
+	WTB	Wellcamp	WTB	AU	Australia		
+	WUX	Wuxi	WUX	CN	China		
+	XDB	Lille	XDB	FR	France		
+	XDS	OTTAWA	XDS	CA	Canada		
+	XHB	Dubai	XHB	AE	United Arab Emirates		
+	XHK	Valence	XHK	FR	France		
+	XRF	Marseille	XRF	FR	France		
+	XWC	Vienna	XWC	AT	Austria		
+	XXQ	Budapest	XXQ	HU	Hungary		
+	XYD	Lyon	XYD	FR	France		
+	XYG	Prague	XYG	CZ	Czech Republic		
+	YJE	Alicante	YJE	ES	Spain		
+	YKF	Kitchener	YKF	CA	Canada		
+	YMY	Montreal	YMY	CA	Canada		
+	ZDH	Basel	ZDH	CH	Switzerland		
+	ZDJ	Berne	ZDJ	CH	Switzerland		
+	ZDN	Brno	ZDN	CZ	Czech Republic		
+	ZFJ	Rennes	ZFJ	FR	France		
+	ZFQ	Bordeaux	ZFQ	FR	France		
+	ZFV	Philadelphia	ZFV	US	United States		
+	ZHT	Geneva Cornavin	ZHT	CH	Switzerland		
+	ZMB	Hamburg Hbf	ZMB	DE	Germany		
+	ZSB	Salzburg	ZSB	AT	Austria		
+	ZWE	Antwerp	ZWE	BE	Belgium		
+	ZWS	Stuttgart	ZWS	DE	Germany		
+	ZYT	Maastricht	ZYT	NL	Netherlands		
+ Akron	CAK	Akron Canton	CAK	US	United States		
+ ARAR	RAE	Arar	RAE	SA	Saudi Arabia		
+ Bloemfontein	BFN	Bloemfontein	BFN	ZA	South Africa		
+ BURSA	BTZ	Bursa	BTZ	TR	Turkey		
+ East London	ELS	East London	ELS	ZA	South Africa		
+ JACOBABAD 	JAG	Jacobabad	JAG	PK	Pakistan		
+ JOUF	AJF	Jouf	AJF	SA	Saudi Arabia		
+ Marsa Alam International	RMF	Marsa Alam	RMF	EG	Egypt		
+ PRATO	QPR	Prato	QPR	IT	Italy		
+ WILEY FORD	CBE	Cumberland	CBE	US	United States		
+"Nansha Ferry Port Airport	"	NSZ	Nansha	NSZ	CN	China		
+4 De Fevereiro	LAD	Luanda	LAD	AO	Angola		
+A Carnevalli	MRD	Merida	MRD	VE	Venezuela		
+A. De Barros	PPB	Presidente Pruden	PPB	BR	Brazil		
+A. Tubman	CPA	Cape Palmas	CPA	LR	Liberia		
+A.B Won Pat Intl	GUM	Guam	GUM	GU	Guam		
+Aalborg	AAL	Aalborg	AAL	DK	Denmark		
+Aasiaat	JEG	Aasiaat	JEG	GL	Greenland		
+Aba Tenna D Yilma	DIR	Dire Dawa	DIR	ET	Ethiopia		
+Abadan Airport	ABD	Abadan	ABD	IR	Iran		
+Abaiang	ABF	Abaiang	ABF	KI	Kiribati		
+Abakan	ABA	Abakan	ABA	RU	Russian Federation		
+Abbaye	BGH	Boghe	BGH	MR	Mauritania		
+Abbotsford	YXX	Abbotsford	YXX	CA	Canada		
+Abecher	AEH	Abecher	AEH	TD	Chad		
+Abemama Atoll	AEA	Abemama Atoll	AEA	KI	Kiribati		
+Abengourou	OGO	Abengourou	OGO	CI	Ivory Coast		
+Aberdeen Municipal	ABR	Aberdeen	ABR	US	United States		
+Abha	AHB	Abha	AHB	SA	Saudi Arabia		
+Abilene Municipal	ABI	Abilene	ABI	US	United States		
+Abou Deia	AOD	Abou Deia	AOD	TD	Chad		
+Aboubakr Belkaid	CFK	chief	CFK	US	United States		
+Abu Dhabi Bus Station	ZVJ	Abu Dhabi	AUH	AE	United Arab Emirates		
+Abu Dhabi Int'l	AUH	Abu Dhabi	AUH	AE	United Arab Emirates		
+Abu Simbel	ABS	Abu Simbel	ABS	EG	Egypt		
+Abuja Airport	ABV	Abuja	ABV	NG	Nigeria		
+Acandi	ACD	Acandi	ACD	CO	Colombia		
+Acarigua	AGV	Acarigua	AGV	VE	Venezuela		
+Achmad Uani	SRG	Semarang	SRG	ID	Indonesia		
+Adak Island	ADK	Adak Island	ADK	US	United States		
+Adana	ADA	Adana	ADA	TR	Turkey		

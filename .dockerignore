@@ -1,0 +1,11 @@
+node_modules
+.git
+.env
+.DS_Store
+tbo-middleware/
+functions/node_modules/
+tests/
+*.md
+.firebaserc
+firebase.json
+fix_deploy.sh
